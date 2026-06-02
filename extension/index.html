@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<aside class="quick-dock" id="quickDock" aria-label="常用网站"></aside>
 <div class="container">
 
 
@@ -96,6 +97,27 @@
 
   </div><!-- end .dashboard-columns -->
 
+  <section class="frequent-sites-section" id="frequentSitesSection" style="display:none">
+    <div class="section-header">
+      <h2>近五天连续访问</h2>
+      <div class="section-line"></div>
+      <div class="section-count" id="frequentSitesCount"></div>
+    </div>
+    <div class="frequent-sites" id="frequentSites"></div>
+  </section>
+
+  <section class="bookmarks-section" id="bookmarksSection" style="display:none">
+    <div class="section-header">
+      <h2>书签栏归纳</h2>
+      <div class="section-line"></div>
+      <div class="section-count" id="bookmarksSectionCount"></div>
+    </div>
+    <div class="bookmarks-tools">
+      <input id="bookmarksSearch" class="bookmarks-search" type="search" placeholder="搜索收藏标题、网址、文件夹或分类...">
+    </div>
+    <div class="bookmarks-groups" id="bookmarksGroups"></div>
+  </section>
+
   <!-- ================================================================
        FOOTER — global stats + refresh control
        ================================================================ -->
@@ -127,6 +149,8 @@
 
 <!-- Personal config (gitignored) — defines LOCAL_LANDING_PAGE_PATTERNS etc. -->
 <!-- If the file doesn't exist, that's fine — app.js uses sensible defaults. -->
+<div class="bookmark-modal" id="bookmarkModal" style="display:none"></div>
+
 <script src="config.local.js" onerror="/* no personal config, that's fine */"></script>
 
 <!-- Main dashboard logic — loads last so the DOM is ready -->

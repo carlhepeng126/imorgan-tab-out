@@ -25,6 +25,86 @@
 
 // All open tabs — populated by fetchOpenTabs()
 let openTabs = [];
+let allBookmarks = null;
+let activeBookmarkModalKey = null;
+let activeBookmarkCardScrollTop = 0;
+
+const DEFAULT_WORKFLOW_GROUPS = [
+  {
+    id: 'active-client-projects',
+    label: '客户项目',
+    color: 'active',
+    keywords: [
+      '当升', 'dangsheng', '中信', '中交', '中核', '中铝',
+      '中原对外工程', '培训名单', '客户分析报告', '新晋经理'
+    ],
+  },
+  {
+    id: 'ai-codex-build',
+    label: 'AI / Codex 工具建设',
+    color: 'sage',
+    hostnames: ['chatgpt.com', 'claude.ai', 'code.claude.com', 'github.com'],
+    keywords: ['codex', 'claude code', 'openai', 'agent', 'chrome extension', 'manifest v3'],
+  },
+  {
+    id: 'training-research',
+    label: '课程与行业研究',
+    color: 'amber',
+    keywords: ['领导力', '跨文化', '出海', '培训', '课程', '组织力', '专业力', '央企', '国企', '新能源'],
+  },
+  {
+    id: 'marketing-growth',
+    label: '市场营销与内容',
+    color: 'neutral',
+    keywords: ['营销', '小红书', '公众号', 'seo', '增长', '内容', '案例', '竞品'],
+  },
+];
+
+function getWorkflowGroups() {
+  const personal = typeof LOCAL_WORKFLOW_GROUPS !== 'undefined' ? LOCAL_WORKFLOW_GROUPS : [];
+  return [...personal, ...DEFAULT_WORKFLOW_GROUPS];
+}
+
+const DEFAULT_EXCLUDED_HOSTS = ['youjizz.com', 'www.youjizz.com'];
+const PINNED_SITES = [
+  { label: 'VS Code', url: 'vscode://', host: 'vscode.dev', iconText: 'VS' },
+  { label: 'Obsidian', url: 'obsidian://open', host: 'obsidian.md', iconText: 'OB' },
+  { label: 'Codex', url: 'codex://', host: 'openai.com', iconText: 'CX' },
+  { label: 'DeepSeek', url: 'https://www.deepseek.com/', host: 'deepseek.com' },
+  { label: 'Kimi', url: 'https://www.kimi.com/', host: 'kimi.com' },
+  { label: 'YouTube', url: 'https://www.youtube.com/', host: 'youtube.com' },
+  { label: 'Canva', url: 'https://www.canva.com/', host: 'canva.com' },
+  { label: 'Google', url: 'https://www.google.com/', host: 'google.com' },
+  { label: 'Get笔记', url: 'https://www.biji.com/note', host: 'biji.com' },
+  { label: 'HiAI', url: 'https://admin.hiai.fan/login', host: 'admin.hiai.fan', iconText: 'AI' },
+];
+
+function getExcludedHosts() {
+  const personal = typeof LOCAL_EXCLUDED_HOSTS !== 'undefined' ? LOCAL_EXCLUDED_HOSTS : [];
+  return [...DEFAULT_EXCLUDED_HOSTS, ...personal].map(host => String(host).replace(/^www\./, '').toLowerCase());
+}
+
+function getFrequentSitesExcludedHosts() {
+  return [...getExcludedHosts(), ...PINNED_SITES.map(site => site.host)]
+    .map(host => String(host).replace(/^www\./, '').toLowerCase());
+}
+
+function isExcludedUrl(url) {
+  return isHostExcluded(url, getExcludedHosts());
+}
+
+function isFrequentSiteExcludedUrl(url) {
+  return isHostExcluded(url, getFrequentSitesExcludedHosts());
+}
+
+function isHostExcluded(url, excludedHosts) {
+  try {
+    const hostname = new URL(url).hostname.replace(/^www\./, '').toLowerCase();
+    return excludedHosts.includes(hostname);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * fetchOpenTabs()
@@ -495,6 +575,7 @@ function timeAgo(dateStr) {
  * getGreeting() — "Good morning / afternoon / evening"
  */
 function getGreeting() {
+  if (window.IMORGAN_DEMO_MODE) return 'iMorgan Tab Hub';
   const hour = new Date().getHours();
   if (hour < 12) return 'Good morning';
   if (hour < 17) return 'Good afternoon';
@@ -611,6 +692,461 @@ function capitalize(str) {
   return str.charAt(0).toUpperCase() + str.slice(1);
 }
 
+function tabSearchText(tab) {
+  return `${tab.title || ''} ${tab.url || ''}`.toLowerCase();
+}
+
+function matchWorkflowGroup(tab) {
+  const groups = getWorkflowGroups();
+  let parsed = null;
+  try { parsed = new URL(tab.url); } catch {}
+  const text = tabSearchText(tab);
+
+  return groups.find(group => {
+    if (!group) return false;
+
+    if (parsed && Array.isArray(group.hostnames)) {
+      const hostMatched = group.hostnames.some(host => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`));
+      if (hostMatched) return true;
+    }
+
+    if (parsed && Array.isArray(group.hostnameEndsWith)) {
+      const suffixMatched = group.hostnameEndsWith.some(suffix => parsed.hostname.endsWith(suffix));
+      if (suffixMatched) return true;
+    }
+
+    if (parsed && Array.isArray(group.pathIncludes)) {
+      const pathMatched = group.pathIncludes.some(part => parsed.pathname.toLowerCase().includes(String(part).toLowerCase()));
+      if (pathMatched) return true;
+    }
+
+    if (Array.isArray(group.keywords)) {
+      return group.keywords.some(keyword => text.includes(String(keyword).toLowerCase()));
+    }
+
+    return false;
+  }) || null;
+}
+
+function escapeHtml(value) {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+function flattenBookmarkTree(nodes, folderPath = []) {
+  const items = [];
+  for (const node of nodes || []) {
+    const nextPath = node.title ? [...folderPath, node.title] : folderPath;
+    if (node.url) {
+      items.push({
+        id: node.id,
+        title: node.title || node.url,
+        url: node.url,
+        folderPath: folderPath.filter(Boolean).join(' / '),
+        dateAdded: node.dateAdded,
+      });
+    }
+    if (node.children) items.push(...flattenBookmarkTree(node.children, nextPath));
+  }
+  return items;
+}
+
+async function getBookmarkUsage(bookmark) {
+  if (!chrome.history?.getVisits) return { visitCount: 0, lastVisitTime: 0 };
+  try {
+    const visits = await chrome.history.getVisits({ url: bookmark.url });
+    const lastVisitTime = visits.reduce((latest, visit) => Math.max(latest, visit.visitTime || 0), 0);
+    return { visitCount: visits.length, lastVisitTime };
+  } catch {
+    return { visitCount: 0, lastVisitTime: 0 };
+  }
+}
+
+function startOfLocalDay(date) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
+function dayKey(timestamp) {
+  const date = new Date(timestamp);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function lastNDayKeys(days) {
+  const todayStart = startOfLocalDay(new Date());
+  return Array.from({ length: days }, (_, index) => dayKey(todayStart - index * 86400000));
+}
+
+async function fetchFrequentSites(days = 5) {
+  if (!chrome.history?.search) return [];
+  const startTime = startOfLocalDay(new Date()) - (days - 1) * 86400000;
+  let entries = [];
+  try {
+    entries = await chrome.history.search({
+      text: '',
+      startTime,
+      maxResults: 2000,
+    });
+  } catch (err) {
+    console.warn('[tab-out] Could not read recent history:', err);
+    return [];
+  }
+
+  const expectedDays = lastNDayKeys(days);
+  const sites = {};
+  for (const entry of entries.slice(0, 800)) {
+    try {
+      const parsed = new URL(entry.url);
+      if (!/^https?:$/.test(parsed.protocol)) continue;
+      if (isFrequentSiteExcludedUrl(entry.url)) continue;
+      const hostname = parsed.hostname.replace(/^www\./, '');
+      if (!sites[hostname]) {
+        sites[hostname] = {
+          hostname,
+          title: friendlyDomain(hostname),
+          url: parsed.origin,
+          visitCount: 0,
+          typedCount: 0,
+          days: new Set(),
+          lastVisitTime: 0,
+        };
+      }
+      const site = sites[hostname];
+      let visits = [];
+      if (chrome.history?.getVisits) {
+        try { visits = await chrome.history.getVisits({ url: entry.url }); }
+        catch { visits = []; }
+      }
+      const recentVisits = visits.filter(visit => (visit.visitTime || 0) >= startTime);
+      site.visitCount += recentVisits.length || entry.visitCount || 1;
+      site.typedCount += entry.typedCount || 0;
+      site.lastVisitTime = Math.max(
+        site.lastVisitTime,
+        entry.lastVisitTime || 0,
+        ...recentVisits.map(visit => visit.visitTime || 0)
+      );
+      for (const visit of recentVisits) {
+        if (visit.visitTime) site.days.add(dayKey(visit.visitTime));
+      }
+      if (recentVisits.length === 0 && entry.lastVisitTime) site.days.add(dayKey(entry.lastVisitTime));
+    } catch {}
+  }
+
+  return Object.values(sites)
+    .map(site => ({
+      ...site,
+      dayCount: expectedDays.filter(key => site.days.has(key)).length,
+      continuous: expectedDays.every(key => site.days.has(key)),
+      score: site.visitCount * 10 + site.typedCount * 20 + site.dayCount * 30,
+    }))
+    .filter(site => site.dayCount >= Math.min(3, days))
+    .sort((a, b) => {
+      if (a.continuous !== b.continuous) return a.continuous ? -1 : 1;
+      return b.score - a.score;
+    })
+    .slice(0, 12);
+}
+
+function renderFrequentSite(site) {
+  const faviconUrl = `https://www.google.com/s2/favicons?domain=${site.hostname}&sz=16`;
+  const continuityText = site.continuous ? '连续 5 天' : `${site.dayCount}/5 天`;
+  return `
+    <a class="frequent-site" href="${escapeHtml(site.url)}" target="_blank" rel="noopener" title="${escapeHtml(site.hostname)}">
+      <img class="frequent-site-favicon" src="${faviconUrl}" alt="" onerror="this.style.display='none'">
+      <span class="frequent-site-title">${escapeHtml(site.title)}</span>
+      <span class="frequent-site-meta">${continuityText} · ${site.visitCount} visits</span>
+    </a>`;
+}
+
+async function renderFrequentSitesSection() {
+  const section = document.getElementById('frequentSitesSection');
+  const countEl = document.getElementById('frequentSitesCount');
+  const listEl = document.getElementById('frequentSites');
+  if (!section || !listEl) return;
+
+  const sites = await fetchFrequentSites(5);
+  if (sites.length === 0) {
+    section.style.display = 'none';
+    return;
+  }
+
+  const continuousCount = sites.filter(site => site.continuous).length;
+  countEl.textContent = `${continuousCount} 个连续 5 天 · ${sites.length} 个活跃网站`;
+  listEl.innerHTML = sites.map(renderFrequentSite).join('');
+  section.style.display = 'block';
+}
+
+function renderQuickDock() {
+  const dock = document.getElementById('quickDock');
+  if (!dock) return;
+  dock.innerHTML = PINNED_SITES.map(site => {
+    const faviconUrl = `https://www.google.com/s2/favicons?domain=${site.host}&sz=32`;
+    return `
+      <a class="quick-dock-link" href="${escapeHtml(site.url)}" target="_blank" rel="noopener" title="${escapeHtml(site.label)}">
+        ${site.iconText ? `<strong>${escapeHtml(site.iconText)}</strong>` : `<img src="${faviconUrl}" alt="">`}
+        <span>${escapeHtml(site.label)}</span>
+      </a>`;
+  }).join('');
+}
+
+function bookmarkScore(bookmark) {
+  const recencyBoost = bookmark.lastVisitTime
+    ? Math.max(0, 30 - ((Date.now() - bookmark.lastVisitTime) / 86400000))
+    : 0;
+  return (bookmark.visitCount || 0) * 10 + recencyBoost;
+}
+
+async function fetchBookmarksWithUsage() {
+  if (!chrome.bookmarks?.getTree) return [];
+  try {
+    const tree = await chrome.bookmarks.getTree();
+    const bookmarks = flattenBookmarkTree(tree)
+      .filter(item => item.url && !/^javascript:/i.test(item.url) && !isExcludedUrl(item.url));
+
+    const enriched = [];
+    for (const bookmark of bookmarks) {
+      const usage = await getBookmarkUsage(bookmark);
+      enriched.push({
+        ...bookmark,
+        ...usage,
+        score: bookmarkScore({ ...bookmark, ...usage }),
+      });
+    }
+    return enriched.sort((a, b) => b.score - a.score);
+  } catch (err) {
+    console.warn('[tab-out] Could not read bookmarks:', err);
+    return [];
+  }
+}
+
+function groupBookmarks(bookmarks) {
+  const groupMap = {};
+
+  for (const bookmark of bookmarks) {
+    const workflowRule = matchWorkflowGroup(bookmark);
+    let key;
+    let label;
+    let workflow = false;
+
+    if (workflowRule) {
+      key = `__bookmark-workflow-${workflowRule.id || workflowRule.label}__`;
+      label = workflowRule.label;
+      workflow = true;
+    } else {
+      try {
+        const hostname = new URL(bookmark.url).hostname;
+        key = hostname;
+        label = friendlyDomain(hostname);
+      } catch {
+        key = '__bookmark-other__';
+        label = '其他收藏';
+      }
+    }
+
+    if (!groupMap[key]) groupMap[key] = { key, label, workflow, bookmarks: [] };
+    groupMap[key].bookmarks.push(bookmark);
+  }
+
+  return Object.values(groupMap)
+    .map(group => ({
+      ...group,
+      bookmarks: group.bookmarks.sort((a, b) => b.score - a.score),
+      totalScore: group.bookmarks.reduce((sum, item) => sum + item.score, 0),
+    }))
+    .sort((a, b) => {
+      if (a.workflow !== b.workflow) return a.workflow ? -1 : 1;
+      return b.totalScore - a.totalScore;
+    })
+    ;
+}
+
+function filterBookmarks(bookmarks, query) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return bookmarks;
+  return bookmarks.filter(bookmark => {
+    const workflowRule = matchWorkflowGroup(bookmark);
+    const haystack = [
+      bookmark.title,
+      bookmark.url,
+      bookmark.folderPath,
+      workflowRule?.label,
+    ].filter(Boolean).join(' ').toLowerCase();
+    return haystack.includes(q);
+  });
+}
+
+function renderBookmarkItem(bookmark) {
+  let domain = '';
+  try {
+    const parsed = new URL(bookmark.url);
+    domain = parsed.hostname ? parsed.hostname.replace(/^www\./, '') : parsed.protocol.replace(':', '');
+  } catch {}
+  const faviconUrl = domain ? `https://www.google.com/s2/favicons?domain=${domain}&sz=16` : '';
+  const title = cleanTitle(stripTitleNoise(bookmark.title || bookmark.url));
+  const visitText = bookmark.visitCount > 0 ? `${bookmark.visitCount} visits` : '未访问';
+  const folderText = [bookmark.tagLabel, bookmark.folderPath || domain].filter(Boolean).join(' · ');
+
+  return `
+    <a class="bookmark-item" href="${escapeHtml(bookmark.url)}" target="_blank" rel="noopener" title="${escapeHtml(bookmark.title || bookmark.url)}">
+      ${faviconUrl ? `<img class="bookmark-favicon" src="${faviconUrl}" alt="" onerror="this.style.display='none'">` : ''}
+      <span class="bookmark-title">${escapeHtml(title)}</span>
+      <span class="bookmark-meta">${escapeHtml(folderText)} · ${visitText}</span>
+    </a>`;
+}
+
+function renderBookmarkGroup(group) {
+  return `
+    <div class="bookmark-group ${group.workflow ? 'bookmark-workflow' : ''}">
+      <div class="bookmark-group-head">
+        <div class="bookmark-group-title">${escapeHtml(group.label)}</div>
+        ${group.workflow ? '<span class="bookmark-group-badge">标签</span>' : ''}
+      </div>
+      <div class="bookmark-list">
+        ${group.bookmarks.map(renderBookmarkItem).join('')}
+      </div>
+    </div>`;
+}
+
+function renderBookmarkCards(groups) {
+  const total = groups.reduce((sum, group) => sum + group.bookmarks.length, 0);
+  const cards = [
+    {
+      key: '__all__',
+      label: '全部收藏',
+      bookmarks: groups.flatMap(group => group.bookmarks.map(bookmark => ({ ...bookmark, tagLabel: group.label }))),
+      workflow: true,
+      totalScore: groups.reduce((sum, group) => sum + group.totalScore, 0),
+      count: total,
+    },
+    ...groups.map(group => ({ ...group, count: group.bookmarks.length })),
+  ];
+
+  return cards.map(card => {
+    const preview = card.bookmarks.slice(0, 3).map(bookmark => escapeHtml(cleanTitle(stripTitleNoise(bookmark.title || bookmark.url)))).join(' / ');
+    return `
+      <button class="bookmark-category-card ${card.workflow ? 'bookmark-workflow' : ''}" data-action="open-bookmark-category" data-tag-key="${escapeHtml(card.key)}">
+        <span class="bookmark-category-title">${escapeHtml(card.label)}</span>
+        <span class="bookmark-category-count">${card.count} 个收藏</span>
+        <span class="bookmark-category-preview">${preview || '打开查看收藏链接'}</span>
+      </button>`;
+  }).join('');
+}
+
+function getBookmarkModalItems(groups, tagKey) {
+  if (tagKey === '__all__') {
+    return {
+      label: '全部收藏',
+      items: groups.flatMap(group => group.bookmarks.map(bookmark => ({ ...bookmark, tagLabel: group.label }))),
+    };
+  }
+  const group = groups.find(item => item.key === tagKey);
+  return {
+    label: group?.label || '收藏',
+    items: group ? group.bookmarks.map(bookmark => ({ ...bookmark, tagLabel: group.label })) : [],
+  };
+}
+
+function renderBookmarkModal(label, items) {
+  const modal = document.getElementById('bookmarkModal');
+  if (!modal) return;
+  modal.innerHTML = `
+    <div class="bookmark-modal-backdrop" data-action="close-bookmark-modal"></div>
+    <div class="bookmark-modal-panel" role="dialog" aria-modal="true">
+      <div class="bookmark-modal-head">
+        <div>
+          <div class="bookmark-modal-title">${escapeHtml(label)}</div>
+          <div class="bookmark-modal-count">${items.length} 个收藏链接</div>
+        </div>
+        <button class="bookmark-modal-close" data-action="close-bookmark-modal" aria-label="关闭">×</button>
+      </div>
+      <div class="bookmark-modal-grid">
+        ${items.map(renderBookmarkLinkCard).join('')}
+      </div>
+    </div>`;
+  modal.style.display = 'block';
+}
+
+function renderBookmarkLinkCard(bookmark) {
+  let domain = '';
+  try { domain = new URL(bookmark.url).hostname.replace(/^www\./, ''); } catch {}
+  const faviconUrl = domain ? `https://www.google.com/s2/favicons?domain=${domain}&sz=32` : '';
+  const title = cleanTitle(stripTitleNoise(bookmark.title || bookmark.url));
+  const visitText = bookmark.visitCount > 0 ? `${bookmark.visitCount} visits` : '未访问';
+  return `
+    <div class="bookmark-link-card" data-bookmark-id="${escapeHtml(bookmark.id)}">
+      <a class="bookmark-link-main" href="${escapeHtml(bookmark.url)}" target="_blank" rel="noopener" title="${escapeHtml(bookmark.title || bookmark.url)}">
+        ${faviconUrl ? `<img class="bookmark-link-favicon" src="${faviconUrl}" alt="" onerror="this.style.display='none'">` : ''}
+        <span class="bookmark-link-title">${escapeHtml(title)}</span>
+        <span class="bookmark-link-meta">${escapeHtml(bookmark.tagLabel || bookmark.folderPath || domain)} · ${visitText}</span>
+      </a>
+      <button class="bookmark-remove-btn" data-action="remove-bookmark" data-bookmark-id="${escapeHtml(bookmark.id)}" title="取消收藏">取消收藏</button>
+    </div>`;
+}
+
+function closeBookmarkModal() {
+  const modal = document.getElementById('bookmarkModal');
+  if (!modal) return;
+  modal.style.display = 'none';
+  modal.innerHTML = '';
+  activeBookmarkModalKey = null;
+}
+
+async function removeBookmarkById(bookmarkId) {
+  if (!bookmarkId || !chrome.bookmarks?.remove) return;
+  await chrome.bookmarks.remove(bookmarkId);
+  allBookmarks = await fetchBookmarksWithUsage();
+  await renderBookmarksSection();
+  if (activeBookmarkModalKey) {
+    const query = document.getElementById('bookmarksSearch')?.value || '';
+    const groups = groupBookmarks(filterBookmarks(allBookmarks, query));
+    const modalData = getBookmarkModalItems(groups, activeBookmarkModalKey);
+    if (modalData.items.length > 0) {
+      renderBookmarkModal(modalData.label, modalData.items);
+    } else {
+      closeBookmarkModal();
+      requestAnimationFrame(() => {
+        window.scrollTo({
+          top: Math.max(0, activeBookmarkCardScrollTop),
+          behavior: 'smooth',
+        });
+      });
+    }
+  }
+}
+
+async function renderBookmarksSection() {
+  const section = document.getElementById('bookmarksSection');
+  const countEl = document.getElementById('bookmarksSectionCount');
+  const groupsEl = document.getElementById('bookmarksGroups');
+  const searchEl = document.getElementById('bookmarksSearch');
+  if (!section || !groupsEl) return;
+
+  if (allBookmarks === null) allBookmarks = await fetchBookmarksWithUsage();
+  if (allBookmarks.length === 0) {
+    section.style.display = 'none';
+    return;
+  }
+
+  const query = searchEl ? searchEl.value : '';
+  const bookmarks = filterBookmarks(allBookmarks, query);
+  const groups = groupBookmarks(bookmarks);
+  countEl.textContent = query
+    ? `${bookmarks.length}/${allBookmarks.length} 个匹配`
+    : `${allBookmarks.length} 个收藏 · 卡片标签`;
+  groupsEl.innerHTML = groups.length > 0
+    ? renderBookmarkCards(groups)
+    : '<div class="bookmarks-empty">没有匹配的收藏。</div>';
+  section.style.display = 'block';
+}
+
+async function refreshBookmarksSection() {
+  allBookmarks = await fetchBookmarksWithUsage();
+  await renderBookmarksSection();
+}
+
 function stripTitleNoise(title) {
   if (!title) return '';
   // Strip leading notification count: "(2) Title"
@@ -723,6 +1259,7 @@ function getRealTabs() {
   return openTabs.filter(t => {
     const url = t.url || '';
     return (
+      !isExcludedUrl(url) &&
       !url.startsWith('chrome://') &&
       !url.startsWith('chrome-extension://') &&
       !url.startsWith('about:') &&
@@ -804,6 +1341,7 @@ function renderDomainCard(group) {
   const tabs      = group.tabs || [];
   const tabCount  = tabs.length;
   const isLanding = group.domain === '__landing-pages__';
+  const isWorkflow = !!group.workflow;
   const stableId  = 'domain-' + group.domain.replace(/[^a-z0-9]/g, '-');
 
   // Count duplicates (exact URL match)
@@ -877,12 +1415,19 @@ function renderDomainCard(group) {
       </button>`;
   }
 
+  const cardBarClass = hasDupes
+    ? 'has-amber-bar'
+    : isWorkflow
+      ? `has-workflow-${group.color || 'neutral'}-bar`
+      : 'has-neutral-bar';
+
   return `
-    <div class="mission-card domain-card ${hasDupes ? 'has-amber-bar' : 'has-neutral-bar'}" data-domain-id="${stableId}">
+    <div class="mission-card domain-card ${cardBarClass}" data-domain-id="${stableId}">
       <div class="status-bar"></div>
       <div class="mission-content">
         <div class="mission-top">
           <span class="mission-name">${isLanding ? 'Homepages' : (group.label || friendlyDomain(group.domain))}</span>
+          ${isWorkflow ? '<span class="open-tabs-badge workflow-badge">工作流归纳</span>' : ''}
           ${tabBadge}
           ${dupeBadge}
         </div>
@@ -1020,6 +1565,8 @@ function renderArchiveItem(item) {
  * 6. Renders the "Saved for Later" checklist
  */
 async function renderStaticDashboard() {
+  renderQuickDock();
+
   // --- Header ---
   const greetingEl = document.getElementById('greeting');
   const dateEl     = document.getElementById('dateDisplay');
@@ -1089,6 +1636,22 @@ async function renderStaticDashboard() {
 
   for (const tab of realTabs) {
     try {
+      const workflowRule = matchWorkflowGroup(tab);
+      if (workflowRule) {
+        const key = `__workflow-${workflowRule.id || workflowRule.label}__`;
+        if (!groupMap[key]) {
+          groupMap[key] = {
+            domain: key,
+            label: workflowRule.label,
+            color: workflowRule.color,
+            workflow: true,
+            tabs: [],
+          };
+        }
+        groupMap[key].tabs.push(tab);
+        continue;
+      }
+
       if (isLandingPage(tab.url)) {
         landingTabs.push(tab);
         continue;
@@ -1131,6 +1694,10 @@ async function renderStaticDashboard() {
     return landingSuffixes.some(s => domain.endsWith(s));
   }
   domainGroups = Object.values(groupMap).sort((a, b) => {
+    const aIsWorkflow = !!a.workflow;
+    const bIsWorkflow = !!b.workflow;
+    if (aIsWorkflow !== bIsWorkflow) return aIsWorkflow ? -1 : 1;
+
     const aIsLanding = a.domain === '__landing-pages__';
     const bIsLanding = b.domain === '__landing-pages__';
     if (aIsLanding !== bIsLanding) return aIsLanding ? -1 : 1;
@@ -1149,8 +1716,8 @@ async function renderStaticDashboard() {
   const openTabsSectionTitle = document.getElementById('openTabsSectionTitle');
 
   if (domainGroups.length > 0 && openTabsSection) {
-    if (openTabsSectionTitle) openTabsSectionTitle.textContent = 'Open tabs';
-    openTabsSectionCount.innerHTML = `${domainGroups.length} domain${domainGroups.length !== 1 ? 's' : ''} &nbsp;&middot;&nbsp; <button class="action-btn close-tabs" data-action="close-all-open-tabs" style="font-size:11px;padding:3px 10px;">${ICONS.close} Close all ${realTabs.length} tabs</button>`;
+    if (openTabsSectionTitle) openTabsSectionTitle.textContent = '当前标签工作台';
+    openTabsSectionCount.innerHTML = `${domainGroups.length} groups &nbsp;&middot;&nbsp; <button class="action-btn close-tabs" data-action="close-all-open-tabs" style="font-size:11px;padding:3px 10px;">${ICONS.close} Close all ${realTabs.length} tabs</button>`;
     openTabsMissionsEl.innerHTML = domainGroups.map(g => renderDomainCard(g)).join('');
     openTabsSection.style.display = 'block';
   } else if (openTabsSection) {
@@ -1166,6 +1733,10 @@ async function renderStaticDashboard() {
 
   // --- Render "Saved for Later" column ---
   await renderDeferredColumn();
+
+  // --- Render frequent bookmarks below the live tab workspace ---
+  await renderFrequentSitesSection();
+  await renderBookmarksSection();
 }
 
 async function renderDashboard() {
@@ -1187,6 +1758,31 @@ document.addEventListener('click', async (e) => {
   if (!actionEl) return;
 
   const action = actionEl.dataset.action;
+
+  if (action === 'open-bookmark-category') {
+    const tagKey = actionEl.dataset.tagKey || '__all__';
+    activeBookmarkModalKey = tagKey;
+    activeBookmarkCardScrollTop = window.scrollY + actionEl.getBoundingClientRect().top - 96;
+    const query = document.getElementById('bookmarksSearch')?.value || '';
+    if (allBookmarks === null) allBookmarks = await fetchBookmarksWithUsage();
+    const groups = groupBookmarks(filterBookmarks(allBookmarks, query));
+    const modalData = getBookmarkModalItems(groups, tagKey);
+    renderBookmarkModal(modalData.label, modalData.items);
+    return;
+  }
+
+  if (action === 'remove-bookmark') {
+    e.preventDefault();
+    e.stopPropagation();
+    await removeBookmarkById(actionEl.dataset.bookmarkId);
+    showToast('已取消收藏');
+    return;
+  }
+
+  if (action === 'close-bookmark-modal') {
+    closeBookmarkModal();
+    return;
+  }
 
   // ---- Close duplicate Tab Out tabs ----
   if (action === 'close-tabout-dupes') {
@@ -1447,6 +2043,11 @@ document.addEventListener('click', (e) => {
 
 // ---- Archive search — filter archived items as user types ----
 document.addEventListener('input', async (e) => {
+  if (e.target.id === 'bookmarksSearch') {
+    await renderBookmarksSection();
+    return;
+  }
+
   if (e.target.id !== 'archiveSearch') return;
 
   const q = e.target.value.trim().toLowerCase();
@@ -1473,6 +2074,17 @@ document.addEventListener('input', async (e) => {
   } catch (err) {
     console.warn('[tab-out] Archive search failed:', err);
   }
+});
+
+if (chrome.bookmarks) {
+  chrome.bookmarks.onCreated?.addListener?.(() => { refreshBookmarksSection(); });
+  chrome.bookmarks.onRemoved?.addListener?.(() => { refreshBookmarksSection(); });
+  chrome.bookmarks.onChanged?.addListener?.(() => { refreshBookmarksSection(); });
+  chrome.bookmarks.onMoved?.addListener?.(() => { refreshBookmarksSection(); });
+}
+
+window.addEventListener('focus', () => {
+  refreshBookmarksSection();
 });
 
 
